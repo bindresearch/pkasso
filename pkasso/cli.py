@@ -420,6 +420,8 @@ def _results(
     entries = predict_many(smiles, **kwargs)
     for entry in entries:
         if len(entries) > 1:
+            if entry.rank > 1:
+                click.echo()
             click.echo(f"Tautomer {entry.rank} | {entry.tautomer_smiles} | score {entry.score:.6g}")
             yield entry.rank, entry.result
         else:

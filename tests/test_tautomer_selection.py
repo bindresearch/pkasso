@@ -135,5 +135,5 @@ def test_cli_separates_tautomers(tmp_path, scored):
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0
     assert f"Tautomer 1 | {ENOL} | score 0.8" in result.output
-    assert f"Tautomer 2 | {KETO} | score 0.43" in result.output
+    assert f"\n\nTautomer 2 | {KETO} | score 0.43" in result.output
     assert sorted(p.name for p in tmp_path.iterdir()) == ["out_t01.txt", "out_t02.txt"]
