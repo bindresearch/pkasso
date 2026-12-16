@@ -1,8 +1,9 @@
 import logging
+from types import SimpleNamespace
 
 from pkasso.api import chemistry
 from pkasso.api.render import render_results
-from pkasso.api.state import AppState
+from pkasso.api.state import AppState, ScanState
 
 
 def test_compute_scan_collects_core_warnings(monkeypatch):
@@ -34,7 +35,7 @@ def test_compute_scan_clears_warnings_when_next_run_has_none(monkeypatch):
 def test_render_results_displays_and_escapes_warnings(monkeypatch):
     monkeypatch.setattr("pkasso.api.render.scan_plot_svg", lambda *args, **kwargs: "")
     state = AppState(
-        scan=object(),
+        scans=[ScanState(SimpleNamespace(input_smiles="C"))],
         warnings=["Several fragments contain <carbon> & other atoms."],
     )
 

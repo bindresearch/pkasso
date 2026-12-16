@@ -2,19 +2,20 @@ from __future__ import annotations
 
 import os
 import uuid
+from hashlib import sha256
 from typing import Annotated
 
-from fastapi import FastAPI, Form, Query, Request, status
+from fastapi import FastAPI, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
 from .chemistry import compute_scan, materialize_microstates, sdf_for_state
-from .config import DEFAULT_LIGAND, DEFAULT_SMILES, STATIC_DIR, TEMPLATE_DIR
+from .config import DEFAULT_LIGAND, STATIC_DIR, TEMPLATE_DIR
 from .feedback import clean_feedback, save_feedback
 from .render import render_alert, render_form, render_microstates, render_results, scan_plot_svg
-from .state import AppState, SESSIONS, update_microstate_selection, update_state_from_form
+from .state import AppState, ScanState, SESSIONS, update_microstate_selection, update_state_from_form
 
 
 app = FastAPI(title="pKasso", docs_url=None, redoc_url=None)
@@ -27,6 +28,9 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 templates = Jinja2Templates(directory=TEMPLATE_DIR)
+ASSET_VERSION = sha256(
+    (STATIC_DIR / "app.css").read_bytes() + (STATIC_DIR / "app.js").read_bytes()
+).hexdigest()[:12]
 
 
 def request_root_path(request: Request) -> str:
@@ -52,18 +56,10 @@ def session_state(request: Request) -> AppState:
     return SESSIONS[sid]
 
 
-def form_payload(
-    ligand: str,
-    smiles: str,
-    tautomer_search: str | None,
-    model: str,
-) -> dict[str, str]:
-    return {
-        "ligand": ligand,
-        "smiles": smiles,
-        "tautomer_search": "on" if tautomer_search else "",
-        "model": model,
-    }
+def selected_scan(state: AppState, tautomer: int) -> ScanState:
+    if not 1 <= tautomer <= len(state.scans):
+        raise HTTPException(status_code=404, detail="No scan available for this tautomer.")
+    return state.scans[tautomer - 1]
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -77,6 +73,7 @@ async def index(request: Request) -> Response:
             "form": render_form(state, root_path),
             "results": render_results(state, root_path),
             "root_path": root_path,
+            "asset_version": ASSET_VERSION,
         },
     )
 
@@ -86,25 +83,22 @@ async def download_sdf(
     request: Request,
     ph: Annotated[str, Query()] = "7.0",
     nmols_export: Annotated[str, Query()] = "3",
+    tautomer: int = 1,
 ) -> Response:
     state = session_state(request)
-    if state.scan is None:
-        return PlainTextResponse(
-            "No pH scan has been calculated yet.",
-            status_code=status.HTTP_404_NOT_FOUND,
-        )
-
+    scan = selected_scan(state, tautomer)
     try:
-        update_microstate_selection(state, ph, nmols_export)
-        materialize_microstates(state)
-        data = sdf_for_state(state)
+        update_microstate_selection(scan, ph, nmols_export)
+        materialize_microstates(scan)
+        data = sdf_for_state(scan)
     except Exception as exc:
         return PlainTextResponse(
             f"Could not generate SDF: {exc}",
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
-    filename = f"{state.ligand or DEFAULT_LIGAND}.sdf"
+    suffix = f"_t{tautomer:02d}" if scan.tautomer else ""
+    filename = f"{state.ligand or DEFAULT_LIGAND}{suffix}.sdf"
     return Response(
         data,
         media_type="chemical/x-mdl-sdfile",
@@ -116,13 +110,14 @@ async def download_sdf(
 async def scan_plot(
     request: Request,
     highlight_idx: Annotated[str, Query()] = "0",
+    tautomer: int = 1,
 ) -> HTMLResponse:
     state = session_state(request)
     try:
         selected_idx = int(highlight_idx)
     except ValueError:
         selected_idx = 0
-    return HTMLResponse(scan_plot_svg(state, selected_idx))
+    return HTMLResponse(scan_plot_svg(selected_scan(state, tautomer), selected_idx))
 
 
 @app.post("/feedback", response_class=HTMLResponse)
@@ -151,32 +146,17 @@ async def feedback(
 
 
 @app.post("/predict", response_class=HTMLResponse)
-async def predict(
-    request: Request,
-    ligand: Annotated[str, Form()] = DEFAULT_LIGAND,
-    smiles: Annotated[str, Form()] = DEFAULT_SMILES,
-    tautomer_search: Annotated[str | None, Form()] = None,
-    model: Annotated[str, Form()] = "molgpka",
-) -> HTMLResponse:
+async def predict(request: Request) -> HTMLResponse:
     state = session_state(request)
     root_path = request_root_path(request)
-    update_state_from_form(
-        state,
-        form_payload(
-            ligand,
-            smiles,
-            tautomer_search,
-            model,
-        ),
-    )
-
-    if not state.smiles:
-        state.error = "Please enter a SMILES string."
-        return HTMLResponse(render_results(state), status_code=status.HTTP_400_BAD_REQUEST)
-
     try:
+        form = await request.form()
+        update_state_from_form(state, {key: value for key, value in form.items() if isinstance(value, str)})
+        if not state.smiles:
+            raise ValueError("Please enter a SMILES string.")
         compute_scan(state)
     except Exception as exc:
+        state.scans.clear()
         state.error = dependency_message(exc)
 
     return HTMLResponse(render_results(state, root_path))
@@ -187,16 +167,11 @@ async def microstates(
     request: Request,
     ph: Annotated[str, Form()] = "7.0",
     nmols_export: Annotated[str, Form()] = "3",
+    tautomer: Annotated[int, Form()] = 1,
 ) -> HTMLResponse:
-    state = session_state(request)
+    state = selected_scan(session_state(request), tautomer)
     root_path = request_root_path(request)
     update_microstate_selection(state, ph, nmols_export)
-    if state.scan is None:
-        return HTMLResponse(
-            render_alert("Run a pH scan before selecting microstates."),
-            status_code=status.HTTP_400_BAD_REQUEST,
-        )
-
     try:
         materialize_microstates(state)
     except Exception as exc:

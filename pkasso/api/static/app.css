@@ -333,3 +333,163 @@ body {
   overflow: auto;
   padding: 1rem;
 }
+
+#pkasso-form:has([name="tautomer_search"]:not(:checked)) #tautomer-options,
+#tautomer-options:has(option[value="rdkit"]:checked) #attentivefp-options {
+  display: none;
+}
+
+#tautomer-options .section-kicker {
+  margin-bottom: 0.4rem;
+  letter-spacing: 0.08em;
+  color: var(--bind-muted);
+}
+
+.tautomer-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.tautomer-inputs input:disabled {
+  background: var(--bind-paper);
+  color: var(--bind-muted);
+}
+
+.scan-input {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--bind-border);
+  border-radius: 0.5rem;
+  background: var(--bind-paper);
+}
+
+.input-structure {
+  width: min(36%, 16rem);
+  padding-top: 0.5rem;
+  text-align: center;
+  background: white;
+  border-radius: 0.4rem;
+}
+
+.input-structure svg {
+  width: 100%;
+  height: auto;
+  border-radius: inherit;
+}
+
+.input-description {
+  flex: 1;
+  display: grid;
+  justify-items: start;
+  gap: 0.4rem;
+  overflow-wrap: anywhere;
+}
+
+.input-title {
+  font-size: 1.125rem;
+}
+
+.tautomer-score + .section-kicker {
+  margin-top: 0.5rem;
+}
+
+.input-description code {
+  color: var(--bind-muted);
+  font-size: 0.875rem;
+}
+
+.tautomer-score {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.2rem 0.625rem;
+  border-radius: 1rem;
+  background: #deeeea;
+  color: #245955;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tautomer-panel > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.tautomer-panel > summary::-webkit-details-marker {
+  display: none;
+}
+
+.tautomer-panel > summary:hover,
+.tautomer-panel > summary:focus-visible {
+  border-color: var(--bind-green);
+  background: var(--bind-soft);
+}
+
+.scan-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 1rem;
+  border-radius: 0.5rem;
+  background: var(--bind-green);
+  color: white;
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+.scan-toggle::before {
+  content: "Show scan";
+}
+
+.scan-toggle::after {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.tautomer-panel[open] .scan-toggle::before {
+  content: "Hide scan";
+}
+
+.tautomer-panel[open] .scan-toggle::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+.tautomer-panel[open] > summary {
+  border-radius: 0.5rem 0.5rem 0 0;
+}
+
+.tautomer-panel > section {
+  border-top: 0;
+  border-radius: 0 0 0.5rem 0.5rem;
+}
+
+@media (max-width: 640px) {
+  .scan-input {
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
+  .input-structure {
+    width: 100%;
+  }
+
+  .input-description {
+    flex-basis: 10rem;
+  }
+}
+
+[data-microstate-expander] {
+  margin-top: 1rem;
+}
+
+[data-microstate-expander] > summary {
+  padding: 0.75rem 1rem;
+}

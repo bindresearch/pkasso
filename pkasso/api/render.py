@@ -3,8 +3,8 @@ from __future__ import annotations
 import html
 from typing import Any
 
-from .chemistry import draw_molecule_grid, draw_single_molecule, scan_figure_svg
-from .state import AppState
+from .chemistry import draw_input_molecule, draw_molecule_grid, draw_single_molecule, scan_figure_svg
+from .state import AppState, ScanState
 
 
 def esc(value: Any) -> str:
@@ -51,6 +51,7 @@ def render_warnings(messages: list[str]) -> str:
 
 def render_form(state: AppState, root_path: str = "") -> str:
     tautomer_checked = "checked" if state.tautomer_search else ""
+    attentivefp = state.tautomer_model == "attentivefp"
     predict_url = prefixed_path(root_path, "/predict")
     model_options = "".join(
         f'<option value="{value}" {"selected" if state.model == value else ""}>{label}</option>'
@@ -73,12 +74,12 @@ def render_form(state: AppState, root_path: str = "") -> str:
       </label>
 
       <label class="form-control w-full">
-        <div class="label px-0"><span class="label-text text-xs font-semibold uppercase tracking-[0.14em] text-[color:var(--bind-muted)]">SMILES code</span></div>
+        <div class="label px-0"><span class="label-text text-xs font-semibold uppercase tracking-[0.14em] text-[color:var(--bind-muted)]">Input molecule SMILES</span></div>
         <textarea name="smiles" class="textarea textarea-bordered min-h-28 rounded-lg border-[color:var(--bind-border)] bg-white font-mono text-sm">{esc(state.smiles)}</textarea>
       </label>
 
       <label class="form-control w-full">
-        <div class="label px-0 py-1"><span class="label-text text-xs font-semibold uppercase tracking-[0.14em] text-[color:var(--bind-muted)]">Model</span></div>
+        <div class="label px-0 py-1"><span class="label-text text-xs font-semibold uppercase tracking-[0.14em] text-[color:var(--bind-muted)]">pKa model</span></div>
         <select name="model" class="select select-bordered select-sm w-full rounded-lg border-[color:var(--bind-border)] bg-white">
           {model_options}
         </select>
@@ -90,6 +91,33 @@ def render_form(state: AppState, root_path: str = "") -> str:
         <span class="bind-toggle-state ml-auto text-[11px] font-bold uppercase tracking-[0.12em] text-[color:var(--bind-muted)]"></span>
       </label>
 
+      <fieldset id="tautomer-options">
+        <label class="form-control w-full">
+          <span class="section-kicker">Tautomer model</span>
+          <select name="tautomer_model" class="select select-bordered select-sm w-full rounded-lg border-[color:var(--bind-border)] bg-white">
+            <option value="rdkit" {"" if attentivefp else "selected"}>RDKit</option>
+            <option value="attentivefp" {"selected" if attentivefp else ""}>AttentiveFP</option>
+          </select>
+        </label>
+        <fieldset id="attentivefp-options">
+          <div class="tautomer-inputs">
+            <label class="form-control">
+              <span class="section-kicker">Max tautomers</span>
+              <input type="number" name="max_retain_tautomers" min="1" max="20" step="1" required
+                     value="{state.max_retain_tautomers}" aria-describedby="selection-help"
+                     class="input input-bordered input-sm w-full rounded-lg border-[color:var(--bind-border)] bg-white" />
+            </label>
+            <label class="form-control">
+              <span class="section-kicker">Stability cutoff</span>
+              <input type="number" name="tautomer_cutoff" min="0" max="1" step="any" required
+                     value="{state.tautomer_cutoff}" aria-describedby="selection-help"
+                     class="input input-bordered input-sm w-full rounded-lg border-[color:var(--bind-border)] bg-white" />
+            </label>
+          </div>
+          <p id="selection-help" class="mt-2 text-xs text-[color:var(--bind-muted)]"></p>
+        </fieldset>
+      </fieldset>
+
       <button type="submit" class="btn btn-primary btn-sm w-full rounded-lg">
         <span style='color:white;'>Run pH scan</span>
         <span id="predict-indicator" class="loading loading-spinner loading-xs htmx-indicator"></span>
@@ -98,26 +126,76 @@ def render_form(state: AppState, root_path: str = "") -> str:
     """
 
 
+def render_scan_input(state: ScanState) -> str:
+    smiles = state.scan.input_smiles
+    try:
+        drawing = draw_input_molecule(smiles)
+    except Exception as exc:
+        drawing = render_alert(f"Could not render processed input: {exc}")
+
+    entry = state.tautomer
+    ranking = ""
+    if entry is not None:
+        if entry.score is not None:
+            label = f"Stability score <strong>{entry.score:.4f}</strong>"
+        else:
+            label = "RDKit fallback" if entry.tautomer_model == "rdkit" else "Input retained"
+        ranking = f"""
+          <strong class="input-title">Tautomer {entry.rank}</strong>
+          <span class="tautomer-score">{label}</span>
+        """
+
+    return f"""
+      <span class="input-structure">
+        <span class="section-kicker">Input molecule</span>
+        {drawing}
+      </span>
+      <span class="input-description">
+        {ranking}
+        <span class="section-kicker">Processed input SMILES</span>
+        <code>{esc(smiles)}</code>
+      </span>
+    """
+
+
 def render_results(state: AppState, root_path: str = "") -> str:
     if state.error:
         return render_alert(state.error)
 
-    if state.scan is None:
+    if not state.scans:
         return render_empty("Enter a SMILES string and run a pH scan to begin.")
 
-    warnings_html = render_warnings(state.warnings)
+    panels = []
+    for scan in state.scans:
+        structure = render_scan_input(scan)
+        body = render_scan(scan, state.model, root_path)
+        entry = scan.tautomer
+        if entry is None:
+            panels.append(f'<div class="scan-input">{structure}</div>{body}')
+            continue
+
+        panels.append(f"""
+        <details class="tautomer-panel" {"open" if entry.rank == 1 else ""}>
+          <summary class="scan-input">
+            {structure}
+            <span class="scan-toggle"></span>
+          </summary>
+          {body}
+        </details>
+        """)
+
     return f"""
     <section class="space-y-4">
-      {warnings_html}
-      {render_scan(state, root_path)}
+      {render_warnings(state.warnings)}
+      {"".join(panels)}
     </section>
     """
 
 
-def render_scan(state: AppState, root_path: str = "") -> str:
-    if state.scan is None:
-        return render_empty("Run a pH scan to inspect microstate distributions.")
-
+def render_scan(state: ScanState, model: str, root_path: str = "") -> str:
+    rank = state.tautomer.rank if state.tautomer else None
+    suffix = f"-{rank}" if rank else ""
+    query = f"&amp;tautomer={rank}" if rank else ""
     plot = scan_plot_svg(state, 0)
     max_state_options = "".join(
         f'<option value="{value}" {"selected" if state.nmols_export == value else ""}>{value}</option>'
@@ -128,7 +206,7 @@ def render_scan(state: AppState, root_path: str = "") -> str:
         "molgpka": "MolGpKa",
         "unipka": "Uni-pKa",
         "mixed": "Mixed",
-    }[state.model]
+    }[model]
     microstates = []
     for idx, mol in enumerate(getattr(state.scan, "mols_relevant", [])):
         try:
@@ -141,8 +219,8 @@ def render_scan(state: AppState, root_path: str = "") -> str:
                     class="microstate rounded-lg border border-[color:var(--bind-border)] bg-white p-3 text-left transition hover:border-accent hover:bg-accent/5 focus:outline-none focus:ring-2 focus:ring-accent"
                     data-microstate-enlarge
                     data-microstate-title="Microstate {idx + 1}"
-                    hx-get="{prefixed_path(root_path, f'/scan/plot?highlight_idx={idx + 1}')}"
-                    hx-target="#scan-plot"
+                    hx-get="{prefixed_path(root_path, f'/scan/plot?highlight_idx={idx + 1}')}{query}"
+                    hx-target="#scan-plot{suffix}"
                     hx-swap="innerHTML"
                     hx-trigger="mouseenter, focus, click">
               <span class="mb-2 block text-xs font-semibold uppercase tracking-[0.12em] text-[color:var(--bind-muted)]">Microstate {idx + 1}</span>
@@ -167,14 +245,14 @@ def render_scan(state: AppState, root_path: str = "") -> str:
         <div>
           <p class="section-kicker">Full pH scan</p>
           <h2 class="mt-1 text-2xl font-semibold tracking-tight">Microstate distributions</h2>
-          <p class="mt-1 text-sm text-[color:var(--bind-muted)]">Hover a microstate image to highlight it in the distribution plot; click to enlarge it.</p>
+          <p class="mt-1 text-sm text-[color:var(--bind-muted)]">Hover a microstate image to highlight it in the plot. Click to enlarge it.</p>
           <p class="mt-1 text-xs text-[color:var(--bind-muted)]">Model: {esc(model_label)}</p>
         </div>
         <div class="flex flex-wrap gap-2">
           <button type="button"
                   class="btn btn-ghost btn-sm rounded-lg"
-                  hx-get="{prefixed_path(root_path, '/scan/plot?highlight_idx=0')}"
-                  hx-target="#scan-plot"
+                  hx-get="{prefixed_path(root_path, '/scan/plot?highlight_idx=0')}{query}"
+                  hx-target="#scan-plot{suffix}"
                   hx-swap="innerHTML">
             Clear highlight
           </button>
@@ -182,7 +260,7 @@ def render_scan(state: AppState, root_path: str = "") -> str:
         </div>
       </div>
       <div class="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(28rem,0.95fr)]">
-        <div id="scan-plot" class="rounded-lg border border-[color:var(--bind-border)] bg-white p-4 [&_svg]:h-auto [&_svg]:w-full [&_svg]:max-w-full">
+        <div id="scan-plot{suffix}" class="rounded-lg border border-[color:var(--bind-border)] bg-white p-4 [&_svg]:h-auto [&_svg]:w-full [&_svg]:max-w-full">
           {plot}
         </div>
         {microstate_html}
@@ -193,16 +271,17 @@ def render_scan(state: AppState, root_path: str = "") -> str:
         <div class="space-y-4 border-t border-[color:var(--bind-border)] p-4">
           <form class="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_9rem]"
                 hx-post="{microstates_url}"
-                hx-target="#microstate-output"
+                hx-target="#microstate-output{suffix}"
                 hx-swap="innerHTML"
-                hx-indicator="#microstate-indicator">
+                hx-indicator="#microstate-indicator{suffix}">
+            <input type="hidden" name="tautomer" value="{rank or 1}" />
             <div class="rounded-lg border border-[color:var(--bind-border)] bg-white p-4">
               <div class="mb-3 flex items-center justify-between gap-3">
                 <span class="text-xs font-semibold uppercase tracking-[0.14em] text-[color:var(--bind-muted)]">pH</span>
-                <output id="phValue" for="phRange" class="min-w-14 rounded-lg bg-[color:var(--bind-soft)] px-2 py-1 text-center text-sm font-semibold text-[color:var(--bind-green)]">{state.ph:.1f}</output>
+                <output id="phValue{suffix}" for="phRange{suffix}" class="min-w-14 rounded-lg bg-[color:var(--bind-soft)] px-2 py-1 text-center text-sm font-semibold text-[color:var(--bind-green)]">{state.ph:.1f}</output>
               </div>
-              <input id="phRange" name="ph" type="range" min="0" max="14" step="0.1" value="{state.ph:.1f}"
-                     class="bind-range w-full" aria-describedby="phValue" data-ph-range
+              <input id="phRange{suffix}" name="ph" type="range" min="0" max="14" step="0.1" value="{state.ph:.1f}"
+                     class="bind-range w-full" aria-describedby="phValue{suffix}" data-ph-range
                      style="--ph-position: {state.ph / 14 * 100:.3f}" />
               <div class="mt-2 grid grid-cols-3 text-[11px] font-medium text-[color:var(--bind-muted)]">
                 <span>0</span><span class="text-center">7</span><span class="text-right">14</span>
@@ -216,10 +295,10 @@ def render_scan(state: AppState, root_path: str = "") -> str:
             </label>
             <button type="submit" class="btn btn-primary btn-sm rounded-lg md:col-span-2">
               <span style="color:white;">Calculate states</span>
-              <span id="microstate-indicator" class="loading loading-spinner loading-xs htmx-indicator"></span>
+              <span id="microstate-indicator{suffix}" class="loading loading-spinner loading-xs htmx-indicator"></span>
             </button>
           </form>
-          <div id="microstate-output">
+          <div id="microstate-output{suffix}">
             {render_empty("Choose a pH to generate microstates.")}
           </div>
         </div>
@@ -228,7 +307,7 @@ def render_scan(state: AppState, root_path: str = "") -> str:
     """
 
 
-def render_microstates(state: AppState, root_path: str = "") -> str:
+def render_microstates(state: ScanState, root_path: str = "") -> str:
     if not state.mols_out:
         return render_empty("No microstates were returned at this pH.")
 
@@ -238,12 +317,14 @@ def render_microstates(state: AppState, root_path: str = "") -> str:
     except Exception as exc:  # pragma: no cover - visual helper failure path
         molecule_grid = render_alert(f"Could not render molecule images: {exc}")
 
+    query = f"&amp;tautomer={state.tautomer.rank}" if state.tautomer else ""
     download_url = prefixed_path(
         root_path,
-        f"/download/sdf?ph={state.ph:.1f}&amp;nmols_export={state.nmols_export}",
+        f"/download/sdf?ph={state.ph:.1f}&amp;nmols_export={state.nmols_export}{query}",
     )
     return f"""
     <section class="space-y-3 rounded-lg border border-[color:var(--bind-border)] bg-white p-4">
+      {render_warnings(state.warnings)}
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 class="text-lg font-semibold">Predicted states at pH {state.ph:.1f}</h3>
@@ -259,8 +340,5 @@ def render_microstates(state: AppState, root_path: str = "") -> str:
     """
 
 
-def scan_plot_svg(state: AppState, highlight_idx: int) -> str:
-    plot = scan_figure_svg(state, highlight_idx)
-    if plot is None:
-        return render_empty("Run a pH scan to show the distribution plot.")
-    return plot
+def scan_plot_svg(state: ScanState, highlight_idx: int) -> str:
+    return scan_figure_svg(state, highlight_idx)

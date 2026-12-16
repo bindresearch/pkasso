@@ -175,6 +175,7 @@ class Scan:
     pkas_macro_sigmas: dict[int, float] = field(default_factory=dict)
     molecules: dict[float, Molecule] = field(default_factory=dict)
     microstate_distributions: dict[float, MicrostateDistribution] = field(default_factory=dict)
+    input_smiles: str = ""
     _molecule_factory: Callable[[MicrostateDistribution], Molecule] | None = field(
         default=None,
         repr=False,

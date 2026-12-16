@@ -9,12 +9,13 @@ from contextlib import contextmanager
 from collections.abc import Iterator
 from typing import Any
 from rdkit.Chem import AllChem
+from rdkit.Chem.Draw import MolsToGridImage
 from rdkit import Chem
 
 from .config import CUTOFF_STATES, UNIPKA_MODEL_FOLDER
-from .state import AppState
+from .state import AppState, ScanState
 
-from ..py_interface import scan_pH
+from ..py_interface import scan_pH, scan_pH_tautomers
 from ..postprocess import draw_mols
 
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib-pkasso")
@@ -37,7 +38,7 @@ def capture_pkasso_warnings() -> Iterator[list[str]]:
 
     messages: list[str] = []
     handler = _WarningCollector(messages)
-    core_logger = logging.getLogger("pkasso.main")
+    core_logger = logging.getLogger("pkasso")
     core_logger.addHandler(handler)
     try:
         yield messages
@@ -99,32 +100,37 @@ def compute_scan(state: AppState) -> None:
 
     state.error = None
     state.warnings.clear()
-    state.scan = None
-    state.smiles_out.clear()
-    state.mols_out.clear()
-    state.scan_figures.clear()
+    state.scans.clear()
     captured_warnings: list[str] = []
     try:
         with capture_pkasso_warnings() as captured_warnings:
-            state.scan = scan_pH(
-                state.smiles,
+            method = state.tautomer_model if state.tautomer_search else None
+            kwargs = prediction_kwargs(state)
+            kwargs.update(
                 name=state.ligand,
                 cutoff_export=0.0,
                 cutoff_states=CUTOFF_STATES,
-                tautomer_search=state.tautomer_search,
+                tautomer_model=method,
                 free_energy_cutoff_individual=100,
                 pHs=np.arange(0, 14.05, 0.1, dtype=np.float64),
-                **prediction_kwargs(state),
             )
+            if method == "attentivefp" and state.max_retain_tautomers > 1:
+                entries = scan_pH_tautomers(
+                    state.smiles,
+                    tautomer_cutoff=state.tautomer_cutoff,
+                    max_retain_tautomers=state.max_retain_tautomers,
+                    **kwargs,
+                )
+                # The Python API returns one-based ranks in descending score order.
+                state.scans = [ScanState(entry.result, entry) for entry in entries]
+            else:
+                state.scans = [ScanState(scan_pH(state.smiles, **kwargs))]
     finally:
         state.warnings = _unique(captured_warnings)
 
 
-def materialize_microstates(state: AppState) -> None:
+def materialize_microstates(state: ScanState) -> None:
     """Generate and retain the selected single-pH output from the scan."""
-
-    if state.scan is None:
-        raise ValueError("Run a pH scan before selecting microstates.")
 
     captured_warnings: list[str] = []
     try:
@@ -160,16 +166,19 @@ def draw_molecule_grid(mols: list[Any], show_probability: bool = True) -> str:
     return render_svg_image(svg)
 
 
+def draw_input_molecule(smiles: str) -> str:
+    mol = Chem.MolFromSmiles(smiles)
+    svg = MolsToGridImage([mol], molsPerRow=1, subImgSize=(460, 220), useSVG=True)
+    return render_svg_image(svg)
+
+
 def draw_single_molecule(mol: Any) -> str:
 
     svg = draw_mols([mol], subImgSize=(520, 430), max_cols=1, show_probability=False)
     return render_svg_image(svg)
 
 
-def scan_figure_svg(state: AppState, highlight_idx: int) -> str | None:
-
-    if state.scan is None:
-        return None
+def scan_figure_svg(state: ScanState, highlight_idx: int) -> str:
 
     max_idx = len(getattr(state.scan, "mols_relevant", []))
     highlight_idx = max(0, min(max_idx, highlight_idx))
@@ -179,7 +188,7 @@ def scan_figure_svg(state: AppState, highlight_idx: int) -> str | None:
     return state.scan_figures[highlight_idx]
 
 
-def sdf_for_state(state: AppState) -> bytes:
+def sdf_for_state(state: ScanState) -> bytes:
 
     sdf = ""
     for mol in state.mols_out:

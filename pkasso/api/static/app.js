@@ -3,6 +3,26 @@
   let lastMicrostateTrigger;
   let lastFeedbackTrigger;
 
+  const form = document.getElementById("pkasso-form");
+  function updateTautomerOptions() {
+    const fields = form.elements;
+    const options = document.getElementById("tautomer-options");
+    const scoring = document.getElementById("attentivefp-options");
+    const bestOnly = fields.max_retain_tautomers.valueAsNumber === 1;
+    options.disabled = !fields.tautomer_search.checked;
+    scoring.disabled = fields.tautomer_model.value !== "attentivefp";
+    fields.tautomer_cutoff.disabled = bestOnly;
+    document.getElementById("selection-help").textContent = bestOnly
+      ? "Only the highest-scoring tautomer will be scanned."
+      : "Each retained tautomer gets its own scan. Set the cutoff to 0 to include lower scores.";
+  }
+
+  form.elements.tautomer_search.addEventListener("change", updateTautomerOptions);
+  form.elements.tautomer_model.addEventListener("change", updateTautomerOptions);
+  form.elements.max_retain_tautomers.addEventListener("input", updateTautomerOptions);
+  window.addEventListener("pageshow", updateTautomerOptions);
+  updateTautomerOptions();
+
   function updateRange(range) {
     const value = Number(range.value);
     const min = Number(range.min || 0);

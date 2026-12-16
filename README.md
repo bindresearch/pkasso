@@ -61,11 +61,24 @@ Mixed mode is more computationally demanding and profits from a GPU. It can run 
 
 ### Local webserver
 
-A local webserver can be installed via 
+For the local webserver with all prediction options, run these commands from the pKasso
+source directory with the `tautomerinfer` checkout alongside it.
+
+```bash
+python -m pip install -e ../tautomerinfer -e '.[webserver,unipka,tautomer]'
+pkasso-web
 ```
-pip install pkasso[webserver,unipka]
-``` 
-followed by calling `pkasso-web` or by downloading and running the [docker image](https://github.com/bindresearch/pkasso/pkgs/container/pkasso) (main). Installing `pkasso[webserver]` without `unipka` does work as well but without 'Precision Mode' (mixed mode) functionality.
+
+For MolGpKa with RDKit alone, install `pip install 'pkasso[webserver]'`.
+The [Docker image](https://github.com/bindresearch/pkasso/pkgs/container/pkasso)
+includes Uni-pKa. AttentiveFP requires `tautomerinfer` in the server environment.
+
+Turn **Tautomer search** off to scan the standardized input. With search on,
+choose **RDKit** (default) or **AttentiveFP**. Set **Max tautomers** to 1 for the
+best AttentiveFP candidate, or use a higher limit to compare independent scans
+at or above the **Stability cutoff**. Each scan shows the processed input structure
+and its SMILES. When comparing tautomers, the highest-scoring result opens first.
+Click anywhere on a tautomer header to show or hide its scan.
 
 ## Run pKasso
 

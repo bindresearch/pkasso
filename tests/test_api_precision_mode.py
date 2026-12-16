@@ -6,7 +6,7 @@ import pytest
 
 from pkasso.api import chemistry
 from pkasso.api.render import render_form, render_microstates, render_results
-from pkasso.api.state import AppState, update_microstate_selection, update_state_from_form
+from pkasso.api.state import AppState, ScanState, update_microstate_selection, update_state_from_form
 
 
 def test_model_menu_is_rendered_and_restored_from_form():
@@ -72,7 +72,9 @@ def test_model_selection_is_passed_to_scan(
         key: unipka_options if value == "options" else value
         for key, value in expected_model.items()
     }
-    assert state.scan == "scan"
+    assert state.scans[0].scan == "scan"
+    assert captured["tautomer_model"] == "rdkit"
+    assert "tautomer_search" not in captured
     assert captured["inp"] == "C"
     assert captured["model"] == expected_model
     assert captured["cutoff_export"] == 0.0
@@ -94,7 +96,7 @@ def test_lazy_microstate_selection_controls_output_count(monkeypatch):
     )
     calls = []
     scan = SimpleNamespace(molecule_at=lambda ph: calls.append(ph) or molecule)
-    state = AppState(scan=scan)
+    state = ScanState(scan)
 
     update_microstate_selection(state, "9.0", "3")
     chemistry.materialize_microstates(state)
@@ -111,7 +113,7 @@ def test_lazy_microstate_selection_controls_output_count(monkeypatch):
 
 
 def test_scan_results_render_plot_before_closed_lazy_details(monkeypatch):
-    state = AppState(scan=SimpleNamespace(mols_relevant=["mol-1"]))
+    state = AppState(scans=[ScanState(SimpleNamespace(input_smiles="C", mols_relevant=["mol-1"]))])
     monkeypatch.setattr("pkasso.api.render.scan_plot_svg", lambda *args, **kwargs: "<svg id='scan' />")
     monkeypatch.setattr("pkasso.api.render.draw_single_molecule", lambda *args, **kwargs: "<svg id='state' />")
 
@@ -129,3 +131,24 @@ def test_scan_results_render_plot_before_closed_lazy_details(monkeypatch):
     assert "loadMicrostates" not in html
     assert "input changed delay" not in html
     assert "Predicted states at pH" not in html
+
+
+@pytest.mark.parametrize(("search", "method"), [("", None), ("on", "attentivefp")])
+def test_single_tautomer_modes(monkeypatch, search, method):
+    state = AppState()
+    update_state_from_form(state, {
+        "tautomer_search": search,
+        "tautomer_model": "attentivefp",
+        "max_retain_tautomers": "1",
+    })
+    kwargs = {}
+    monkeypatch.setattr(chemistry, "scan_pH", lambda smiles, **options: kwargs.update(options))
+    chemistry.compute_scan(state)
+    assert kwargs["tautomer_model"] == method
+    assert "tautomer_cutoff" not in kwargs and "max_retain_tautomers" not in kwargs
+
+
+@pytest.mark.parametrize(("field", "value"), [("tautomer_cutoff", "nan"), ("max_retain_tautomers", "0")])
+def test_invalid_tautomer_controls(field, value):
+    with pytest.raises(ValueError):
+        update_state_from_form(AppState(), {"tautomer_search": "on", "tautomer_model": "attentivefp", field: value})

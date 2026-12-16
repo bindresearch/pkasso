@@ -1833,6 +1833,7 @@ class pKasso:
             pkas_macro,
             pkas_macro_sigmas,
             microstate_distributions=distribution.microstate_distributions,
+            input_smiles=self.smiles0,
             _molecule_factory=self.prep_single_output,
         )
 
