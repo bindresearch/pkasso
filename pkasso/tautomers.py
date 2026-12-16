@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import logging
-from typing import TypedDict
+from itertools import islice
+from typing import NamedTuple, TypedDict
 
 from rdkit import Chem, rdBase
 from rdkit.Chem import AllChem
@@ -96,9 +97,25 @@ def rdkit_tautomer_conformers(
     return mol, conf_energies
 
 
+def _enumerate(mol: Chem.Mol, enumerator: rdMolStandardize.TautomerEnumerator, limit: int) -> list[Chem.Mol]:
+    """Use one extra candidate to distinguish exactly at the limit from overflow."""
+    enumerator.SetMaxTautomers(limit + 1)
+    with rdBase.BlockLogs():
+        result = enumerator.Enumerate(mol)
+    if len(result) > limit:
+        logger.warning("%s exceeds max tautomers %s, using input SMILES %s.", len(result), limit, Chem.MolToSmiles(mol))
+        return []
+    if result.status != rdMolStandardize.TautomerEnumeratorStatus.Completed:
+        logger.warning("Incomplete tautomer enumeration (%s), using input SMILES %s.", result.status, Chem.MolToSmiles(mol))
+        return []
+    if not result:
+        raise ValueError(f"No tautomers enumerated for {Chem.MolToSmiles(mol)}")
+    return list(result)
+
+
 def best_tautomer_smiles(
     smiles: str,
-    max_tautomers: int = 20,  # max number of tautomers for rdkit
+    max_enumerate_tautomers: int = 20,  # max number of tautomers for rdkit
     num_confs: int = 10,  # conformations per tautomer (rdkit)
     score_window: int = 0,  # RDKit score window considered for MMFF ranking
     num_threads: int = 1, # number of threads for rdkit optimizer
@@ -111,17 +128,11 @@ def best_tautomer_smiles(
         return smiles
 
     enumerator = rdMolStandardize.TautomerEnumerator()
-    enumerator.SetMaxTautomers(max_tautomers + 1)
-
-    with rdBase.BlockLogs():
-        tautomers = list(enumerator.Enumerate(mol))
-
+    tautomers = _enumerate(mol, enumerator, max_enumerate_tautomers)
+    if not tautomers:
+        return smiles
     if len(tautomers) == 1:
         return str(Chem.MolToSmiles(tautomers[0]))
-
-    if len(tautomers) > max_tautomers:
-        logger.info(f"{len(tautomers)} exceeds max tautomers {max_tautomers}, using input SMILES {smiles}.")
-        return smiles
 
     # ---------------------------------------------------------
     # Stage 1:
@@ -224,3 +235,112 @@ def best_tautomer_smiles(
         return smiles
     else:
         return str(Chem.MolToSmiles(prepared[0]["taut"]))
+
+
+class SelectedTautomer(NamedTuple):
+    smiles: str
+    model: str
+    score: float | None = None
+    fallback: bool = False
+
+
+def _attentivefp_candidates(mol: Chem.Mol, limit: int) -> list[str]:
+    enumerator = rdMolStandardize.TautomerEnumerator()
+    # Preserve stereochemistry where the centre or double bond survives the transformation.
+    enumerator.SetRemoveSp3Stereo(False)
+    enumerator.SetRemoveBondStereo(False)
+    candidates = set()
+    for tautomer in _enumerate(mol, enumerator, limit):
+        smiles = Chem.MolToSmiles(tautomer)
+        parsed = Chem.MolFromSmiles(smiles)
+        if parsed is None:
+            raise ValueError(f"Invalid enumerated tautomer: {smiles}")
+        candidates.add(Chem.MolToSmiles(parsed))
+    return sorted(candidates)
+
+
+def _predict_scores(smiles: list[str], device: str) -> list[float]:
+    try:
+        from tautomerinfer import predict_smiles
+    except ModuleNotFoundError as exc:
+        if exc.name != "tautomerinfer":
+            raise
+        raise ModuleNotFoundError("AttentiveFP requires tautomerinfer. Install 'pkasso[tautomer]'.") from exc
+    scores: list[float] = predict_smiles(smiles, device=device)
+    if len(scores) != len(smiles) or not all(0 <= score <= 1 for score in scores):
+        raise ValueError("AttentiveFP returned missing or invalid tautomer scores.")
+    return scores
+
+
+def select_tautomers(
+    smiles_list: list[str],
+    tautomer_model: str | None,
+    *,
+    max_enumerate_tautomers: int = 20,
+    max_retain_tautomers: int = 1,
+    cutoff: float | None = None,
+    num_confs: int = 10,
+    score_window: int = 0,
+    num_threads: int = 1,
+    tautomer_device: str = "cpu",
+) -> list[list[SelectedTautomer]]:
+    """Select independently per standardized input, batching only the neural inference.
+
+    Internally a missing cutoff denotes best-only selection. The public multi-tautomer
+    functions translate a disabled stability filter to zero.
+    """
+    if tautomer_model not in ("rdkit", "attentivefp", None):
+        raise ValueError("tautomer_model must be 'rdkit', 'attentivefp' or None.")
+    for name, limit in (
+        ("max_enumerate_tautomers", max_enumerate_tautomers),
+        ("max_retain_tautomers", max_retain_tautomers),
+    ):
+        if type(limit) is not int or limit < 1:
+            raise ValueError(f"{name} must be a positive integer.")
+    if tautomer_model is None:
+        return [[SelectedTautomer(s, "input")] for s in smiles_list]
+
+    def rdkit_selection(smiles: str, fallback: bool = False) -> SelectedTautomer:
+        best = best_tautomer_smiles(smiles, max_enumerate_tautomers, num_confs, score_window, num_threads)
+        return SelectedTautomer(best, "rdkit", fallback=fallback)
+
+    if tautomer_model == "rdkit":
+        return [[rdkit_selection(s)] for s in smiles_list]
+
+    selections: list[list[SelectedTautomer]] = [[] for _ in smiles_list]
+    pending: list[tuple[int, list[str]]] = []
+    for i, smiles in enumerate(smiles_list):
+        mol = Chem.MolFromSmiles(smiles)
+        if mol is None:
+            raise ValueError(f"Invalid standardized SMILES: {smiles}")
+        if any(atom.GetFormalCharge() for atom in mol.GetAtoms()):
+            logger.warning("Residual formal charges after neutralization of %s. Bypassing AttentiveFP for RDKit.", smiles)
+            selections[i] = [rdkit_selection(smiles, fallback=True)]
+            continue
+
+        candidates = _attentivefp_candidates(mol, max_enumerate_tautomers)
+        if not candidates:
+            selections[i] = [SelectedTautomer(smiles, "input", fallback=True)]
+        elif len(candidates) == 1 and cutoff is None:
+            selections[i] = [SelectedTautomer(candidates[0], "attentivefp")]
+        else:
+            pending.append((i, candidates))
+
+    if not pending:
+        return selections
+
+    scores = iter(_predict_scores([s for _, group in pending for s in group], tautomer_device))
+    for i, candidates in pending:
+        group = zip(islice(scores, len(candidates)), candidates, strict=True)
+        ranked = sorted(group, key=lambda item: (-item[0], item[1]))
+        best_score, best_smiles = ranked[0]
+        if cutoff is not None and best_score < cutoff:
+            logger.warning("No tautomer of %s reached cutoff %s. Retaining the highest score.", smiles_list[i], cutoff)
+            selections[i] = [SelectedTautomer(best_smiles, "attentivefp", best_score, fallback=True)]
+        else:
+            selections[i] = [
+                SelectedTautomer(smi, "attentivefp", score)
+                for score, smi in ranked[:max_retain_tautomers]
+                if cutoff is None or score >= cutoff
+            ]
+    return selections

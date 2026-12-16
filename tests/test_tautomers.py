@@ -111,7 +111,7 @@ def test_hydroxamate_filter_keeps_hydroxamate_motif():
     )
 
 
-def test_max_tautomers_falls_back_to_input_smiles(caplog):
+def test_max_enumerate_tautomers_falls_back_to_input_smiles(caplog):
     tautomers = load_tautomers_module()
 
     smiles = "O=C(NC(=O)c1ccccc1)c1ccccc1"
@@ -120,7 +120,7 @@ def test_max_tautomers_falls_back_to_input_smiles(caplog):
         assert (
             tautomers.best_tautomer_smiles(
                 smiles,
-                max_tautomers=1,
+                max_enumerate_tautomers=1,
                 num_confs=1,
             )
             == smiles

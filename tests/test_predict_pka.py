@@ -118,6 +118,11 @@ def test_resolve_predictor_cls_accepts_public_model_keys():
 
 
 @requires_unipka
+def test_unipka_defaults_to_fold_two():
+    assert resolve_models({"unipka": {}})[0].config.folds == (2,)
+
+
+@requires_unipka
 def test_resolve_models_preserves_order_and_delegates_options():
     resolved = resolve_models(
         {

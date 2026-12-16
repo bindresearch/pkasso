@@ -103,6 +103,56 @@ pkasso single --smiles "CC(=O)O" --model unipka --gpu
 
 An additional argument `--unipka-model-folder` (defaults to `~/.local/share/unipkainfer/models`) can be provided to define where the Uni-pKa model checkpoint should be stored. A missing checkpoint is downloaded on first use.
 
+### Tautomer selection
+
+By default pKasso selects one tautomer using RDKit's chemical scores, filters and MMFF ranking.
+To use the optional [Tautomer-Predictor](https://github.com/xiaolinpan/Tautomer-Predictor)
+by [Pan et al.](https://doi.org/10.1039/D6SC03714C), install the two local packages
+from the pKasso source directory while `tautomerinfer` is unpublished.
+
+```bash
+python -m pip install -e ../tautomerinfer -e '.[tautomer]'
+pkasso single --smiles 'CC(=O)CC(C)=O' --tautomer-model attentivefp
+pkasso scan --smiles 'CC(=O)CC(C)=O' --tautomer-model attentivefp --tautomer-mode stable
+```
+
+The first inference downloads a checksum-verified checkpoint from the pinned upstream repository.
+To run offline, set `TAUTOMERINFER_CHECKPOINT` to a local copy of `checkpoints/best_model_state_dict.pt`.
+CPU is the default. Use `tautomer_device="cuda"` in Python or `--gpu` in the CLI
+(which also enables CUDA for Uni-pKa when selected).
+
+```python
+from pkasso import protonate, protonate_tautomers, scan_pH_tautomers
+
+smiles = "CC(=O)CC(C)=O"
+states, mols = protonate(smiles, tautomer_model=None)  # keep the standardized input
+states, mols = protonate(smiles, tautomer_model="attentivefp")  # highest score
+
+for entry in protonate_tautomers(smiles, pH=7.4):
+    print(entry.rank, entry.tautomer_smiles, entry.score, entry.tautomer_model, entry.fallback)
+    states, mols = entry.result
+
+scans = scan_pH_tautomers(smiles, tautomer_cutoff=None, max_retain_tautomers=10)
+scans[0].result.print_macro_pkas()
+```
+
+- `protonate`, `scan_pH` and `batch_protonate` keep their return types. Replace
+  `tautomer_search=False` with `tautomer_model=None` (CLI `--tautomer-mode input`).
+  For `tautomer_search=True`, omit the option or set `tautomer_model="rdkit"` (CLI `--tautomer-mode best`).
+- `protonate_tautomers` and `scan_pH_tautomers` require AttentiveFP and always return a list
+  of `TautomerResult` objects. Use `--tautomer-mode stable --tautomer-model attentivefp`
+  with CLI `single` or `scan`. Multiple outputs receive rank suffixes such as `_t01` and `_t02`.
+- `max_enumerate_tautomers` (formerly `max_tautomers`, CLI `--max-enumerate-tautomers`) defaults
+  to 20 for both models. Incomplete enumeration preserves the standardized input with a warning.
+  Residual atomic charges after neutralization force a single RDKit selection when AttentiveFP
+  was requested. Both fallbacks have `score=None` and `fallback=True`.
+- Multiple-tautomer calculations retain up to `max_retain_tautomers=5` (CLI `--max-retain-tautomers`)
+  in descending score order. The inclusive `tautomer_cutoff` defaults to 0.43.
+  If none qualify, the best candidate is flagged as a fallback. Use `None` or `0.0`
+  (CLI `--tautomer-cutoff 0`) to disable score filtering. The retention limit still applies.
+- Protonation probabilities, `cutoff_export` and macro-pKa values are calculated independently
+  per tautomer. Stability scores only determine which inputs to process.
+
 ### Python interface
 
 ```
@@ -128,7 +178,7 @@ model = {
     "molgpka": {},
     "unipka": {
         # "model_dir": "/path/to/unipka/models",
-        "folds": (1,),
+        "folds": (2,),
         "gpu": True,
     },
 }

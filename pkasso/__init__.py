@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["batch_protonate", "protonate", "scan_pH"]
+__all__ = ["batch_protonate", "protonate", "scan_pH", "protonate_tautomers", "scan_pH_tautomers", "TautomerResult"]
 
 
 def __getattr__(name: str) -> Any:

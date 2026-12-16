@@ -79,7 +79,7 @@ def test_batch_protonate_can_disable_progress(monkeypatch):
         def run_single(self, pH):
             return Molecule()
 
-    def tqdm(values, disable):
+    def tqdm(values, disable, total):
         captured["disable"] = disable
         return values
 

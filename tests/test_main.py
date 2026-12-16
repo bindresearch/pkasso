@@ -137,7 +137,7 @@ def test_preprocess_resets_native_rdkit_debug_logging(capfd):
     RDLogger.EnableLog("rdApp.*")
 
     try:
-        main.preprocess("CC.O", tautomer_search=False)
+        main.preprocess("CC.O", tautomer_model=None)
         log_status = rdBase.LogStatus()
         captured = capfd.readouterr()
     finally:
@@ -295,7 +295,7 @@ def test_setup_returns_processed_input_space_when_site_limit_exceeded(monkeypatc
     pk = main.pKasso(
         "CCN",
         total_max_sites=1,
-        tautomer_search=False,
+        tautomer_model=None,
     )
     predictor = TooManySitesPredictor()
     monkeypatch.setattr(pk, "pka_predictor", lambda mol, context=None: predictor)
@@ -383,7 +383,7 @@ def test_run_acid_base_calcs_passes_source_mol_to_half_neutralized_predictors():
             )
             return {}
 
-    pk = main.pKasso("CO", tautomer_search=False)
+    pk = main.pKasso("CO", tautomer_model=None)
     context = main.PredictorContext(predictor_cls=ChargeRecordingPredictor)
     space = main.ProtonationIndexSpace(
         indices=[1, 2],
@@ -746,7 +746,7 @@ def test_combine_expert_energies_pads_different_index_spaces_with_neutral_state(
 
 
 def test_bind_combined_context_space_uses_union_of_predictor_indices():
-    pk = main.pKasso("CC", tautomer_search=False)
+    pk = main.pKasso("CC", tautomer_model=None)
     context_a = main.PredictorContext(predictor_cls=main.MolgpkaPredictor)
     context_a.indices0 = [2]
     context_a.q_options0 = np.array([[1, 1, 0]], dtype=np.int64)
@@ -766,7 +766,7 @@ def test_bind_combined_context_space_uses_union_of_predictor_indices():
 
 
 def test_relevant_states_are_named_in_scan_order():
-    pk = main.pKasso("N", tautomer_search=False)
+    pk = main.pKasso("N", tautomer_model=None)
     pk.index_space0 = main.ProtonationIndexSpace(
         indices=[],
         q_options=np.empty((0, 3), dtype=np.int64),
@@ -796,7 +796,7 @@ def test_relevant_states_are_named_in_scan_order():
 
 
 def test_state_is_plot_relevant_when_any_expert_population_exceeds_cutoff():
-    pk = main.pKasso("N", tautomer_search=False)
+    pk = main.pKasso("N", tautomer_model=None)
     pk.index_space0 = main.ProtonationIndexSpace(
         indices=[],
         q_options=np.empty((0, 3), dtype=np.int64),
@@ -895,7 +895,7 @@ def test_process_cluster_uses_batched_standard_free_energies_for_unipka_path():
 
     pk = main.pKasso(
         "N",
-        tautomer_search=False,
+        tautomer_model=None,
     )
     pk.resolved_predictors = (
         main.ResolvedPredictor(StandardFreeEnergyPredictor, None),
@@ -933,7 +933,7 @@ def test_process_cluster_can_use_standard_free_energy_predictor_class():
 
     pk = main.pKasso(
         "N",
-        tautomer_search=False,
+        tautomer_model=None,
     )
     pk.resolved_predictors = (
         main.ResolvedPredictor(
@@ -970,7 +970,7 @@ def test_coupling_assay_weights_batches_double_states_for_unipka_path():
 
     pk = main.pKasso(
         "NCCN",
-        tautomer_search=False,
+        tautomer_model=None,
     )
     pk.resolved_predictors = (
         main.ResolvedPredictor(StandardFreeEnergyPredictor, None),
@@ -1088,7 +1088,7 @@ def test_stereochemistry_relaxation_preserves_compatible_carbon_centres():
         "C=C[C@H]1C[N@@]2CC[C@H]1C[C@@H]2[C@@H](OC(=O)OCC)"
         "c1ccnc2ccc(OC)cc12"
     )
-    mol, _ = main.preprocess(smiles, tautomer_search=False)
+    mol, _ = main.preprocess(smiles, tautomer_model=None)
     nitrogen = next(
         atom
         for atom in mol.GetAtoms()

@@ -32,6 +32,13 @@ class RejectDuplicateOptionsCommand(click.Command):
             if arg == "--":
                 break
             flag = arg.split("=", maxsplit=1)[0]
+            if flag in ("--tautomer-search", "--no-tautomer-search"):
+                raise click.UsageError(
+                    f"{flag} was removed. Use --tautomer-mode input to skip selection or "
+                    "--tautomer-mode best with --tautomer-model rdkit or attentivefp.", ctx,
+                )
+            if flag == "--max-tautomers":
+                raise click.UsageError("--max-tautomers was renamed to --max-enumerate-tautomers.", ctx)
             option = options_by_flag.get(flag)
             if option is None:
                 continue
@@ -200,23 +207,18 @@ def _common_option_conflicts(ctx: click.Context) -> None:
 
     params = ctx.params
     commandline = click.core.ParameterSource.COMMANDLINE
-    max_tautomers_source = ctx.get_parameter_source("max_tautomers")
-    tautomer_search_source = ctx.get_parameter_source("tautomer_search")
-    num_confs_source = ctx.get_parameter_source("num_confs")
-
-    if (
-        max_tautomers_source == commandline
-        and tautomer_search_source == commandline
-        and params.get("tautomer_search") is False
-    ):
-        raise click.UsageError("--max-tautomers cannot be used with --no-tautomer-search.")
-
-    if (
-        num_confs_source == commandline
-        and tautomer_search_source == commandline
-        and params.get("tautomer_search") is False
-    ):
-        raise click.UsageError("--num-confs cannot be used with --no-tautomer-search.")
+    mode = params["tautomer_mode"]
+    if mode == "stable" and params["tautomer_model"] != "attentivefp":
+        raise click.UsageError("--tautomer-mode stable requires --tautomer-model attentivefp.")
+    for key in ("tautomer_cutoff", "max_retain_tautomers"):
+        if mode != "stable" and ctx.get_parameter_source(key) == commandline:
+            raise click.UsageError(f"--{key.replace('_', '-')} requires --tautomer-mode stable.")
+    if mode == "stable" and not 0 <= params["tautomer_cutoff"] <= 1:
+        raise click.UsageError("--tautomer-cutoff must be finite and between 0 and 1.")
+    if mode == "input" and ctx.get_parameter_source("max_enumerate_tautomers") == commandline:
+        raise click.UsageError("--max-enumerate-tautomers cannot be used with --tautomer-mode input.")
+    if ctx.get_parameter_source("num_confs") == commandline and (mode == "input" or params["tautomer_model"] != "rdkit"):
+        raise click.UsageError("--num-confs requires RDKit tautomer selection.")
 
     cutoff_states = params.get("cutoff_states")
     if cutoff_states is not None and cutoff_states < 1:
@@ -243,8 +245,9 @@ def _common_option_conflicts(ctx: click.Context) -> None:
         raise click.UsageError("--njobs must not be 0.")
 
     if params.get("model") == "molgpka":
-        if params.get("gpu") and ctx.get_parameter_source("gpu") == commandline:
-            raise click.UsageError("--gpu requires --model unipka or --model mixed.")
+        use_attentivefp = mode != "input" and params["tautomer_model"] == "attentivefp"
+        if params.get("gpu") and not use_attentivefp:
+            raise click.UsageError("--gpu requires --model unipka, --model mixed or --tautomer-model attentivefp.")
         if ctx.get_parameter_source("unipka_model_folder") == commandline:
             raise click.UsageError(
                 "--unipka-model-folder requires --model unipka or --model mixed."
@@ -274,7 +277,7 @@ def _model_kwargs(
         return {}
 
     unipka_options: dict[str, object] = {
-        "folds": 1,
+        "folds": 2,
         "gpu": gpu,
     }
     if unipka_model_folder is not None:
@@ -318,7 +321,7 @@ COMMON_OPTIONS = [
         "--gpu/--no-gpu",
         default=False,
         show_default=True,
-        help="Use a GPU for Uni-pKa inference",
+        help="Use a GPU for Uni-pKa and AttentiveFP inference",
     ),
     click.option(
         "--matrix-def",
@@ -335,18 +338,12 @@ COMMON_OPTIONS = [
         help="Max. number of microstates per coupled cluster of protonation sites",
     ),
     click.option(
-        "--tautomer-search/--no-tautomer-search",
-        is_flag=True,
-        default=True,
-        show_default=True,
-        help="Run tautomer search before pKasso.",
+        "--tautomer-model", type=click.Choice(["rdkit", "attentivefp"]), default="rdkit", show_default=True,
+        help="Select the input tautomer independently of the pKa predictor.",
     ),
     click.option(
-        "--max-tautomers",
-        type=int,
-        default=20,
-        show_default=True,
-        help="Max. number of tautomers to enumerate",
+        "--max-enumerate-tautomers", type=click.IntRange(min=1), default=20, show_default=True,
+        help="Keep the standardized input if enumeration exceeds this limit.",
     ),
     click.option(
         "--num-confs",
@@ -377,13 +374,60 @@ def cutoff_export_option(default: float = 0.2) -> Callable[[Callable[..., Any]],
 
 
 def common_options(command: Callable[..., Any]) -> Callable[..., Any]:
-    """Apply the Click options shared by all commands."""
-
-    decorated_command = command
-
+    """Apply shared options, omitting multiple-tautomer options for batch."""
+    modes = ["input", "best"]
+    if command.__name__ != "batch":
+        modes.append("stable")
+        command = click.option(
+            "--tautomer-cutoff", type=float, default=0.43, show_default=True,
+            help="Minimum AttentiveFP score in stable mode. Zero disables score filtering.",
+        )(command)
+        command = click.option(
+            "--max-retain-tautomers", type=click.IntRange(min=1), default=5, show_default=True,
+            help="Maximum number of ranked tautomers to process in stable mode.",
+        )(command)
+    command = click.option(
+        "--tautomer-mode", type=click.Choice(modes), default="best", show_default=True,
+        help="Use the standardized input, the best tautomer or independent stable tautomers.",
+    )(command)
     for option in reversed(COMMON_OPTIONS):
-        decorated_command = option(decorated_command)
-    return decorated_command
+        command = option(command)
+    return command
+
+
+def _tautomer_kwargs(mode: str, gpu: bool, **options: Any) -> dict[str, Any]:
+    if mode == "input":
+        options["tautomer_model"] = None
+    if mode != "stable":
+        options.pop("tautomer_cutoff", None)
+        options.pop("max_retain_tautomers", None)
+    if options["tautomer_model"] == "attentivefp" and gpu:
+        options["tautomer_device"] = "cuda"
+    return options
+
+
+def _results(
+    mode: str, predict: Callable[..., Any], smiles: str, **kwargs: Any,
+) -> Iterable[tuple[int | None, Any]]:
+    """Keep the original output names and layout for a single result."""
+    if mode != "stable":
+        yield None, predict(smiles, **kwargs)
+        return
+
+    from .py_interface import protonate_tautomers, scan_pH_tautomers
+
+    predict_many = scan_pH_tautomers if predict is scan_pH else protonate_tautomers
+    entries = predict_many(smiles, **kwargs)
+    for entry in entries:
+        if len(entries) > 1:
+            click.echo(f"Tautomer {entry.rank} | {entry.tautomer_smiles} | score {entry.score:.6g}")
+            yield entry.rank, entry.result
+        else:
+            yield None, entry.result
+
+
+def _ranked_path(path: Path, rank: int | None) -> Path:
+    return path if rank is None else path.with_name(f"{path.stem}_t{rank:02d}{path.suffix}")
 
 
 def run_cli() -> None:
@@ -431,10 +475,10 @@ def single(
     gpu: bool,
     matrix_def: str,
     cutoff_states: int,
-    tautomer_search: bool,
-    max_tautomers: int,
+    tautomer_mode: str,
     num_confs: int,
     txt_out: Path | None,
+    **tautomer_options: Any,
 ) -> None:
     """Run single protonation state prediction given a smiles string and pH values."""
 
@@ -444,27 +488,23 @@ def single(
         ("--txt-out", txt_out),
     ))
 
-    smiles_out, mols_out = protonate(
-        smiles,
+    for rank, (smiles_out, mols_out) in _results(
+        tautomer_mode, protonate, smiles,
         name=name,
         pH=ph,
         matrix_def=matrix_def,
         cutoff_states=cutoff_states,
         cutoff_export=cutoff_export,
-        tautomer_search=tautomer_search,
-        max_tautomers=max_tautomers,
+        **_tautomer_kwargs(tautomer_mode, gpu, **tautomer_options),
         num_confs=num_confs,
         nthreads=nthreads,
         **_model_kwargs(model, unipka_model_folder, gpu),
-    )
-
-    click.echo(format_microstate_table(name, ph, smiles_out, mols_out))
-
-    if txt_out:
-        write_microstate_tables(txt_out, [(name, ph, smiles_out, mols_out)])
-
-    if sdf_out:
-        save_sdf(mols_out, sdf_out)
+    ):
+        click.echo(format_microstate_table(name, ph, smiles_out, mols_out))
+        if txt_out:
+            write_microstate_tables(_ranked_path(txt_out, rank), [(name, ph, smiles_out, mols_out)])
+        if sdf_out:
+            save_sdf(mols_out, _ranked_path(sdf_out, rank))
 
 
 ### Batch processing ###
@@ -529,10 +569,10 @@ def batch(
     njobs: int,
     matrix_def: str,
     cutoff_states: int,
-    tautomer_search: bool,
-    max_tautomers: int,
+    tautomer_mode: str,
     num_confs: int,
     txt_out: Path | None,
+    **tautomer_options: Any,
 ) -> None:
     """Batch process an input .smi file and write a combined SDF and stdout tables."""
 
@@ -570,8 +610,7 @@ def batch(
             matrix_def=matrix_def,
             cutoff_states=cutoff_states,
             cutoff_export=cutoff_export,
-            tautomer_search=tautomer_search,
-            max_tautomers=max_tautomers,
+            **_tautomer_kwargs(tautomer_mode, gpu, **tautomer_options),
             num_confs=num_confs,
             nthreads=nthreads,
             **_model_kwargs(model, unipka_model_folder, gpu),
@@ -632,11 +671,11 @@ def scan(
     gpu: bool,
     matrix_def: str,
     cutoff_states: int,
-    tautomer_search: bool,
-    max_tautomers: int,
+    tautomer_mode: str,
     num_confs: int,
     cutoff_export: float,
     txt_out: Path | None,
+    **tautomer_options: Any,
 ) -> None:
     """Scan pH values, output plot of microstate distributions and macro pKa values"""
 
@@ -663,35 +702,28 @@ def scan(
         ("--txt-out", txt_out),
     ))
 
-    scan = scan_pH(
-        smiles,
+    for rank, scan in _results(
+        tautomer_mode, scan_pH, smiles,
         name=name,
         pHs=pHs,
         matrix_def=matrix_def,
         cutoff_states=cutoff_states,
         cutoff_export=cutoff_export,
-        tautomer_search=tautomer_search,
-        max_tautomers=max_tautomers,
+        **_tautomer_kwargs(tautomer_mode, gpu, **tautomer_options),
         num_confs=num_confs,
         nthreads=nthreads,
         **_model_kwargs(model, unipka_model_folder, gpu),
-    )
+    ):
+        scan.export_macro_pkas(file=_ranked_path(pkas_out, rank))
+        scan.print_macro_pkas()
+        fig_scan = scan.plot_scan()
+        fig_mols = scan.plot_mols(size_x=150, size_y=120)
+        scan.export_scan(_ranked_path(fig_out, rank), fig_scan, fig_mols)
+        scan.save_sdf(_ranked_path(sdf_out, rank))
 
-    scan.export_macro_pkas(file=pkas_out)
-    scan.print_macro_pkas()
-
-    size_x = 150
-    size_y = 120
-
-    fig_scan = scan.plot_scan()
-    fig_mols = scan.plot_mols(size_x=size_x, size_y=size_y)
-
-    scan.export_scan(fig_out, fig_scan, fig_mols)
-    scan.save_sdf(sdf_out)
-
-    if txt_out:
-        scan_outputs = []
-        for pH in scan.pHs:
-            molecule = scan.molecule_at(float(pH))
-            scan_outputs.append((name, float(pH), molecule.smiles, molecule.mols))
-        write_microstate_tables(txt_out, scan_outputs)
+        if txt_out:
+            scan_outputs = []
+            for pH in scan.pHs:
+                molecule = scan.molecule_at(float(pH))
+                scan_outputs.append((name, float(pH), molecule.smiles, molecule.mols))
+            write_microstate_tables(_ranked_path(txt_out, rank), scan_outputs)

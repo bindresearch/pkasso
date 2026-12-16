@@ -485,6 +485,7 @@ class UnipkaPredictor(Predictor):
             valid = ", ".join(sorted(valid_options))
             raise ValueError(f"Unknown unipka option(s): {unknown}. Valid options: {valid}.")
         config_kwargs = cast(dict[str, Any], dict(options))
+        config_kwargs.setdefault("folds", (2,))
         config_kwargs["nthreads"] = nthreads
         return UnipkaFreeEnergyConfig(**config_kwargs)
 

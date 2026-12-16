@@ -3,7 +3,7 @@
 import itertools
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from typing import Any, cast
 
 import networkx as nx
@@ -32,7 +32,7 @@ from .transitions import (
     calc_state_pH_dependent_free_energies,
 )
 from .utils import pack_indices, pack_vec, unpack_vec, construct_mol
-from .tautomers import best_tautomer_smiles
+from .tautomers import SelectedTautomer, select_tautomers
 
 logger = logging.getLogger(__name__)
 RDLogger.DisableLog("rdApp.debug")
@@ -80,37 +80,15 @@ def sizeable_organic_fragments(
 
     return sizeable
 
-def preprocess(
-    smiles_raw: str,
-    tautomer_search: bool = False,
-    max_tautomers: int = 100,
-    num_confs: int = 10,
-    strip_fragments: bool = True,
-    score_window: int = 0,
-    num_threads: int = 1,
-    min_fragment_heavy_atoms: int = 6
-) -> tuple[Mol, str]:
-    """
-    Construct and standardize an RDKit molecule from a SMILES string.
-    Charges that cannot be neutralized (e.g., quaternary ammonium) are preserved.
-    Atom map numbers are assigned to preserve mapping when the molecule gets changed
-    (re-ordered, protonated, de-protonated).
 
-    Parameters
-    ----------
-    smiles_raw
-        Input SMILES string representing the molecule.
-    tautomer_search
-        Perform rough tautomer search
-    Returns
-    -------
-    mol
-        The standardized RDKit molecule with atom map numbers set to
-        1-based indices.
-    smiles
-        Canonical SMILES representation of the processed molecule.
-    """
+TAUTOMER_SEARCH_ERROR = (
+    "tautomer_search has been removed. Use tautomer_model=None to keep the standardized input, "
+    "tautomer_model='rdkit' (default) or tautomer_model='attentivefp' to select the best tautomer."
+)
 
+
+def _standardize_smiles(smiles_raw: str, strip_fragments: bool, min_fragment_heavy_atoms: int) -> str:
+    """Parse, choose the parent fragment, normalize and neutralize before selection."""
     # Apply this for every call because notebooks may reconfigure logging after import.
     _suppress_standardizer_debug_logs()
 
@@ -121,7 +99,7 @@ def preprocess(
         raise ValueError(f"Invalid SMILES: {smiles_raw}")
     
     if strip_fragments:
-        sizeable = sizeable_organic_fragments(mol,min_heavy_atoms=min_fragment_heavy_atoms)
+        sizeable = sizeable_organic_fragments(mol, min_heavy_atoms=min_fragment_heavy_atoms)
         if len(sizeable) > 1:
             logger.warning(f"Input SMILES contains multiple sizeable organic fragments: {sizeable}")
 
@@ -129,54 +107,46 @@ def preprocess(
         chooser = rdMolStandardize.LargestFragmentChooser()
         mol = chooser.choose(mol)
 
-    smiles = Chem.MolToSmiles(mol, canonical=True)
+    return _normalize_smiles(mol)
 
-    logger.debug("Canonical")
-    logger.debug(smiles)
 
-    logger.debug("Formal charges before cleanup")
-    charges = [at.GetFormalCharge() for at in mol.GetAtoms()]
-    logger.debug(charges)
-
+def _normalize_smiles(mol: Mol) -> str:
+    logger.debug("Formal charges before cleanup: %s", [atom.GetFormalCharge() for atom in mol.GetAtoms()])
     mol = rdMolStandardize.Normalize(mol)
-    uncharger = rdMolStandardize.Uncharger(force=True)
-    mol = uncharger.uncharge(mol)
-    
-    # load/save cycles to clean up the mol atom ordering
-    smiles = Chem.MolToSmiles(mol, canonical=True)
+    mol = rdMolStandardize.Uncharger(force=True).uncharge(mol)
+    # Round-trip to preserve the existing canonical atom ordering.
+    return str(Chem.MolToSmiles(Chem.MolFromSmiles(Chem.MolToSmiles(mol))))
+
+
+def _prepare_tautomer(selected: SelectedTautomer) -> tuple[Mol, str]:
+    """Assign one-based maps to a fresh copy of the selected input."""
+    smiles = selected.smiles
     mol = Chem.MolFromSmiles(smiles, sanitize=True)
-    smiles = Chem.MolToSmiles(mol, canonical=True)
-
-    if tautomer_search:
-        smiles = best_tautomer_smiles(
-            smiles,
-            max_tautomers=max_tautomers,
-            num_confs=num_confs,
-            score_window=score_window,
-            num_threads=num_threads,
-        )
-    mol = Chem.MolFromSmiles(smiles, sanitize=True)
-
-    logger.debug("Formal charges before cleanup")
-    charges = [at.GetFormalCharge() for at in mol.GetAtoms()]
-    logger.debug(charges)
-
-    mol = rdMolStandardize.Normalize(mol)
-    uncharger = rdMolStandardize.Uncharger(force=True)
-
-    # load/save cycles to clean up the mol atom ordering
-    mol = uncharger.uncharge(mol)
-    smiles = Chem.MolToSmiles(mol, canonical=True)
-    mol = Chem.MolFromSmiles(smiles, sanitize=True)
-    smiles = Chem.MolToSmiles(mol, canonical=True)
-
-    mol = Chem.MolFromSmiles(smiles, sanitize=True)
-    smiles = Chem.MolToSmiles(mol, canonical=True)
+    if selected.model == "rdkit":
+        # Preserve RDKit's second cleanup pass. ML candidates must stay as scored.
+        smiles = _normalize_smiles(mol)
+        mol = Chem.MolFromSmiles(smiles, sanitize=True)
+        smiles = Chem.MolToSmiles(mol)
 
     for atom in mol.GetAtoms():
         atom.SetAtomMapNum(atom.GetIdx() + 1)
 
     return mol, smiles
+
+
+def preprocess(
+    smiles_raw: str,
+    tautomer_model: str | None = None,
+    strip_fragments: bool = True,
+    min_fragment_heavy_atoms: int = 6,
+    **options: Any,
+) -> tuple[Mol, str]:
+    """Prepare one mapped molecule without initializing protonation predictors."""
+    if "tautomer_search" in options:
+        raise TypeError(TAUTOMER_SEARCH_ERROR)
+    smiles = _standardize_smiles(smiles_raw, strip_fragments, min_fragment_heavy_atoms)
+    selected = select_tautomers([smiles], tautomer_model, **options)
+    return _prepare_tautomer(selected[0][0])
 
 
 def _can_embed_with_stereochemistry(mol: Mol) -> bool:
@@ -1317,8 +1287,11 @@ class pKasso:
     matrix_def: str = "dG"
     model: ModelInput = field(default_factory=lambda: {"molgpka": {}})
     expert_weights: Sequence[float] | None = None
-    tautomer_search: bool = True
-    max_tautomers: int = 20
+    tautomer_model: str | None = "rdkit"
+    max_enumerate_tautomers: int = 20
+    tautomer_device: str = "cpu"
+    tautomer_search: InitVar[bool | None] = field(default=None, kw_only=True)
+    _selected_tautomer: SelectedTautomer | None = field(default=None, init=False, repr=False)
     num_confs: int = 10
     total_max_sites: int = 25
     max_cut_edges: int = 1
@@ -1328,7 +1301,9 @@ class pKasso:
     fragment_warning_heavy_atoms: int = 6
     resolved_predictors: tuple[ResolvedPredictor, ...] = field(init=False, repr=False)
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, tautomer_search: bool | None) -> None:
+        if tautomer_search is not None:
+            raise TypeError(TAUTOMER_SEARCH_ERROR)
         configure_torch_threads(self.nthreads)
         self.resolved_predictors = resolve_models(self.model, nthreads=self.nthreads)
 
@@ -1510,30 +1485,29 @@ class pKasso:
 
     #########################
 
-    def _setup(self) -> None:
-        """
-        Initialize models, file structure, and neutral-state information.
-
-        This step performs all non-pH-dependent initialization, including:
-
-        - Creating output directories
-        - Loading molgpka models
-        - Preparing the neutral molecular state
-        - Initializing result containers
-        - Determining the full set of indices with protonable sites
-        """
-
-        self.initialize_paths_models_libs()
-        self.mol0, self.smiles0 = preprocess(
-            self.smiles,
-            tautomer_search=self.tautomer_search,
-            max_tautomers=self.max_tautomers,
+    def _select_tautomers(
+        self, inputs: list[str], *, cutoff: float | None = None, max_retain_tautomers: int = 1,
+    ) -> list[list[SelectedTautomer]]:
+        standardized = [
+            _standardize_smiles(smiles, self.strip_fragments, self.fragment_warning_heavy_atoms)
+            for smiles in inputs
+        ]
+        return select_tautomers(
+            standardized, self.tautomer_model,
+            max_enumerate_tautomers=self.max_enumerate_tautomers,
+            max_retain_tautomers=max_retain_tautomers,
+            cutoff=cutoff,
             num_confs=self.num_confs,
-            strip_fragments=self.strip_fragments,
             score_window=self.score_window,
             num_threads=self.nthreads,
-            min_fragment_heavy_atoms=self.fragment_warning_heavy_atoms
+            tautomer_device=self.tautomer_device,
         )
+
+    def _setup(self) -> None:
+        """Initialize fresh protonation state for exactly one input tautomer."""
+        self.initialize_paths_models_libs()
+        selected = self._selected_tautomer or self._select_tautomers([self.smiles])[0][0]
+        self.mol0, self.smiles0 = _prepare_tautomer(selected)
 
         self.charged_indices = special_cases.find_charged(self.mol0)
 

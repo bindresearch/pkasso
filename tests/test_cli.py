@@ -130,41 +130,40 @@ def test_repeated_name_is_rejected():
     assert "cannot be specified multiple times" in result.output
 
 
-def test_max_tautomers_conflicts_with_no_tautomer_search():
-    result = CliRunner().invoke(cli.cli, ["single", "--smiles", "C", "--max-tautomers", "5", "--no-tautomer-search"])
-
-    assert result.exit_code != 0
-    assert "--max-tautomers cannot be used with --no-tautomer-search." in result.output
-
-
-def test_num_confs_conflicts_with_no_tautomer_search():
-    result = CliRunner().invoke(cli.cli, ["single", "--smiles", "C", "--num-confs", "2", "--no-tautomer-search"])
-
-    assert result.exit_code != 0
-    assert "--num-confs cannot be used with --no-tautomer-search." in result.output
+def test_removed_tautomer_search_flags_explain_migration():
+    for flag in ("--tautomer-search", "--no-tautomer-search"):
+        result = CliRunner().invoke(cli.cli, ["single", "--smiles", "C", flag])
+        assert result.exit_code != 0
+        assert "--tautomer-mode input" in result.output
+        assert "--tautomer-mode best" in result.output
 
 
-def test_common_option_conflicts_apply_to_batch_and_scan():
-    runner = CliRunner()
+def test_tautomer_option_conflicts():
+    for args in (
+        ["--tautomer-mode", "stable"],
+        ["--tautomer-mode", "all"],
+        ["--tautomer-mode", "input", "--max-enumerate-tautomers", "5"],
+        ["--tautomer-mode", "input", "--num-confs", "2"],
+        ["--tautomer-cutoff", "0.5"],
+        ["--max-retain-tautomers", "2"],
+        ["--tautomer-model", "attentivefp", "--tautomer-mode", "stable", "--tautomer-cutoff", "nan"],
+    ):
+        result = CliRunner().invoke(cli.cli, ["single", "--smiles", "C", *args])
+        assert result.exit_code == 2, result.output
+    result = CliRunner().invoke(cli.cli, ["batch", "--smi", "mols.smi", "--tautomer-mode", "stable"])
+    assert result.exit_code == 2
+    assert "Invalid value for '--tautomer-mode'" in result.output
 
-    batch = runner.invoke(cli.cli, ["batch", "--smi", "mols.smi", "--no-tautomer-search", "--num-confs", "2"])
-    scan = runner.invoke(cli.cli, ["scan", "--smiles", "C", "--no-tautomer-search", "--num-confs", "2"])
 
-    assert batch.exit_code != 0
-    assert "--num-confs cannot be used with --no-tautomer-search." in batch.output
-    assert scan.exit_code != 0
-    assert "--num-confs cannot be used with --no-tautomer-search." in scan.output
-
-
-def test_max_tautomers_and_num_confs_can_be_used_together(monkeypatch):
+def test_max_enumerate_tautomers_and_num_confs_can_be_used_together(monkeypatch):
     captured = {}
 
     monkeypatch.setattr(cli, "protonate", mock_protonate(captured))
 
-    result = CliRunner().invoke(cli.cli, ["single", "--smiles", "C", "--max-tautomers", "5", "--num-confs", "2"])
+    result = CliRunner().invoke(cli.cli, ["single", "--smiles", "C", "--max-enumerate-tautomers", "5", "--num-confs", "2"])
 
     assert result.exit_code == 0
-    assert captured["max_tautomers"] == 5
+    assert captured["max_enumerate_tautomers"] == 5
     assert captured["num_confs"] == 2
 
 
@@ -352,7 +351,7 @@ def test_explicit_ignored_options_are_rejected(tmp_path):
         ["batch", "--smi", "mols.smi", "--path-out", "individual"],
     )
 
-    assert "--gpu requires --model unipka or --model mixed." in gpu.output
+    assert "--gpu requires --model unipka, --model mixed or --tautomer-model attentivefp." in gpu.output
     assert (
         "--unipka-model-folder requires --model unipka or --model mixed."
         in model_folder.output
@@ -420,7 +419,7 @@ def test_mixed_model_passes_fixed_fold_and_unipka_options(monkeypatch, tmp_path)
     assert captured["model"] == {
         "molgpka": {},
         "unipka": {
-            "folds": 1,
+            "folds": 2,
             "model_dir": tmp_path,
             "gpu": True,
         },
@@ -441,7 +440,7 @@ def test_unipka_model_accepts_gpu(monkeypatch):
     assert result.exit_code == 0
     assert captured["model"] == {
         "unipka": {
-            "folds": 1,
+            "folds": 2,
             "gpu": True,
         },
     }
@@ -471,7 +470,7 @@ def test_mixed_model_uses_unipkainfer_default_model_dir_and_cpu(monkeypatch):
 
     assert result.exit_code == 0
     assert captured["model"]["unipka"] == {
-        "folds": 1,
+        "folds": 2,
         "gpu": False,
     }
     assert captured["nthreads"] == 0
