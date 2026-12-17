@@ -25,6 +25,20 @@ def test_combine_results_exports_frequency_sigmas():
     assert molecule.mols[0].GetProp("Probability_sigma") == "0.1"
 
 
+def test_draw_mols_highlights_exported_sites_by_default():
+    molecule = combine_results(
+        "test", ["10", "20"], [0.6, 0.4],
+        {
+            "10": Chem.MolFromSmiles("[NH2:1]C[O-:3]"),
+            "20": Chem.MolFromSmiles("[NH3+:1]C[O-:3]"),
+        },
+        {"10": -1, "20": 0},
+        indices=[1, 3],
+    )
+    assert postprocess.draw_mols(molecule.mols).count("<ellipse") == 4
+    assert "<ellipse" not in postprocess.draw_mols(molecule.mols, highlight_titration_sites=False)
+
+
 def test_scan_exposes_uncertainty_curves_and_plots_them():
     mol = Chem.MolFromSmiles("C")
     mol.SetProp("_Name", "1 (+0)")

@@ -1868,14 +1868,9 @@ class pKasso:
             sfreqs_relevant_sigmas: list[NDArray[np.float64]] = []
             sfreqs_not_relevant: list[NDArray[np.float64]] = []
             sfreqs_not_relevant_sigmas: list[NDArray[np.float64]] = []
-            mols_relevant: list[Mol] = []
             pH_argmaxs: list[int] = []
 
             for state_str, sfreqs in state_freqs_all.items():
-                mol = Chem.Mol(self.index_space0.mols_lib[state_str])
-                for atom in mol.GetAtoms():
-                    atom.SetAtomMapNum(0)
-
                 if (
                     np.max(sfreqs) > cutoff
                     or np.max(state_freqs_expert_max_all[state_str]) > cutoff
@@ -1883,7 +1878,6 @@ class pKasso:
                     state_strs_relevant.append(state_str)
                     sfreqs_relevant.append(sfreqs)
                     sfreqs_relevant_sigmas.append(state_freqs_sigmas_all[state_str])
-                    mols_relevant.append(mol)
                     pH_argmaxs.append(int(np.argmax(sfreqs)))
                 else:
                     sfreqs_not_relevant.append(sfreqs)
@@ -1896,7 +1890,9 @@ class pKasso:
             cutoff += 0.02
 
         ps: list[int] = [int(p) for p in np.argsort(pH_argmaxs)]
-        mols_relevant = [mols_relevant[p] for p in ps]
+        state_strs_relevant = [state_strs_relevant[p] for p in ps]
+        sites = utils.titration_sites(self.index_space0.indices, state_strs_relevant)
+        mols_relevant = [utils.output_mol(self.index_space0.mols_lib[state], sites) for state in state_strs_relevant]
         for idx, mol in enumerate(mols_relevant, start=1):
             q = Chem.GetFormalCharge(mol)
             qstr = f"{q:+d}"
@@ -1904,7 +1900,7 @@ class pKasso:
 
         logger.debug(f"Final N relevant states: {N_relevant_states} with cutoff {cutoff}")
         return (
-            [state_strs_relevant[p] for p in ps],
+            state_strs_relevant,
             [sfreqs_relevant[p] for p in ps],
             [sfreqs_relevant_sigmas[p] for p in ps],
             mols_relevant,
@@ -2464,6 +2460,7 @@ class pKasso:
             space.mols_lib,
             distribution.state_qs,
             state_freqs_sigmas_export,
+            indices=distribution.indices,
         )
         return molecule
 

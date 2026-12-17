@@ -795,6 +795,26 @@ def test_relevant_states_are_named_in_scan_order():
     ]
 
 
+def test_scan_highlights_only_sites_in_final_numbered_states():
+    pk = main.pKasso("NCO", tautomer_model=None)
+    pk.index_space0 = main.ProtonationIndexSpace(
+        indices=[1, 3],
+        q_options=np.array([[0, 1, 1], [1, 1, 0]]),
+        mols_lib={
+            "11": Chem.MolFromSmiles("[NH2:1]C[OH:3]"),
+            "21": Chem.MolFromSmiles("[NH3+:1]C[OH:3]"),
+            "10": Chem.MolFromSmiles("[NH2:1]C[O-:3]"),
+        },
+    )
+    freqs = {"11": np.array([0.9, 0.1]), "21": np.array([0.08, 0.88]), "10": np.array([0.02, 0.02])}
+    states, _, _, mols, discarded, _ = pk.calc_relevant_states(freqs, max_states=2)
+
+    assert states == ["11", "21"]
+    assert len(discarded) == 1
+    for mol in mols:
+        assert [atom.GetIdx() for atom in mol.GetAtoms() if atom.HasProp("_TitrationSite")] == [0]
+
+
 def test_state_is_plot_relevant_when_any_expert_population_exceeds_cutoff():
     pk = main.pKasso("N", tautomer_model=None)
     pk.index_space0 = main.ProtonationIndexSpace(

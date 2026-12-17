@@ -149,7 +149,15 @@ def materialize_microstates(state: ScanState) -> None:
         if probability >= MIN_MICROSTATE_PROBABILITY
     ][: state.nmols_export]
     state.smiles_out = [smiles for smiles, _ in selected_microstates]
-    state.mols_out = [mol for _, mol in selected_microstates]
+    # Narrow the highlights on copies so changing the limit leaves the cached pH result intact.
+    state.mols_out = [Chem.Mol(mol) for _, mol in selected_microstates]
+    states = [mol.GetProp("state_str") for mol in state.mols_out]
+    for mol in state.mols_out:
+        for atom in mol.GetAtoms():
+            if atom.HasProp("_TitrationSite"):
+                pos = atom.GetIntProp("_TitrationSite")
+                if all(s[pos] == "1" for s in states):
+                    atom.ClearProp("_TitrationSite")
 
 
 def draw_molecule_grid(mols: list[Any], show_probability: bool = True) -> str:

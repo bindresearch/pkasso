@@ -3,10 +3,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from rdkit import Chem
 
 from pkasso.api import chemistry
 from pkasso.api.render import render_form, render_microstates, render_results
 from pkasso.api.state import AppState, ScanState, update_microstate_selection, update_state_from_form
+from pkasso.postprocess import combine_results
 
 
 def test_model_menu_is_rendered_and_restored_from_form():
@@ -89,21 +91,32 @@ def test_model_selection_is_passed_to_scan(
 
 
 def test_lazy_microstate_selection_controls_output_count(monkeypatch):
-    molecule = SimpleNamespace(
-        smiles=("C", "[CH3+]", "[CH2-]"),
-        mols=("mol-1", "mol-2", "mol-3"),
-        freqs=(0.8, 0.0001, 0.000099),
+    molecule = combine_results(
+        "test", ["11", "21", "10"], [0.999801, 0.0001, 0.000099],
+        {
+            "11": Chem.MolFromSmiles("[NH2:1]C[OH:3]"),
+            "21": Chem.MolFromSmiles("[NH3+:1]C[OH:3]"),
+            "10": Chem.MolFromSmiles("[NH2:1]C[O-:3]"),
+        },
+        {"11": 0, "21": 1, "10": -1},
+        indices=[1, 3],
     )
     calls = []
     scan = SimpleNamespace(molecule_at=lambda ph: calls.append(ph) or molecule)
     state = ScanState(scan)
 
+    update_microstate_selection(state, "9.0", "1")
+    chemistry.materialize_microstates(state)
+    assert "<ellipse" not in chemistry.draw_molecule_grid(state.mols_out)
+
     update_microstate_selection(state, "9.0", "3")
     chemistry.materialize_microstates(state)
 
-    assert calls == [9.0]
-    assert state.smiles_out == ["C", "[CH3+]"]
-    assert state.mols_out == ["mol-1", "mol-2"]
+    assert calls == [9.0, 9.0]
+    assert state.smiles_out == ["NCO", "[NH3+]CO"]
+    assert [Chem.MolToSmiles(mol) for mol in state.mols_out] == state.smiles_out
+    for mol in state.mols_out:
+        assert [atom.GetIdx() for atom in mol.GetAtoms() if atom.HasProp("_TitrationSite")] == [0]
 
     monkeypatch.setattr("pkasso.api.render.draw_molecule_grid", lambda *args, **kwargs: "<svg />")
     html = render_microstates(state, "/pkasso")

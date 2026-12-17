@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -18,7 +19,7 @@ from matplotlib.figure import Figure as Figure_plt
 from rdkit import Chem
 from rdkit.Chem import AllChem, Mol
 from rdkit.Chem.Draw import MolsToGridImage, MolDrawOptions
-from .utils import is_jupyter
+from .utils import is_jupyter, output_mol, titration_sites
 
 if TYPE_CHECKING:
     from .main import MicrostateDistribution
@@ -35,15 +36,27 @@ logger = logging.getLogger(__name__)
 
 
 def draw_mols(
-    mols: list[Mol] | tuple[Mol],
+    mols: list[Mol] | tuple[Mol, ...],
     subImgSize: tuple[int, int] = (250, 200),
     max_cols: int = 4,
     show_probability: bool = True,
     fontsize: int = -1,
+    highlight_titration_sites: bool = True,
 ) -> Any:
+    """Draw a microstate grid, highlighting the retained titration sites by default."""
     opts = MolDrawOptions()
     opts.backgroundColour = (1, 1, 1, 1)
     opts.fixedFontSize = fontsize
+    highlights = None
+    if highlight_titration_sites:
+        opts.setHighlightColour((1.0, 0.87, 0.55))
+        opts.atomHighlightsAreCircles = True
+        opts.highlightRadius = 0.4
+        opts.standardColoursForHighlightedAtoms = True
+        highlights = [
+            [atom.GetIdx() for atom in mol.GetAtoms() if atom.HasProp("_TitrationSite")]
+            for mol in mols
+        ]
 
     if show_probability:
         legends = [f"{x.GetProp('_Name')}\n{float(x.GetProp('Probability')) * 100:.2f}" + r"%" for x in mols]
@@ -55,6 +68,8 @@ def draw_mols(
         molsPerRow=min(max_cols, len(mols)),
         subImgSize=subImgSize,
         legends=legends,
+        highlightAtomLists=highlights,
+        highlightBondLists=[[] for _ in mols],
         returnPNG=False,
         useSVG=True,
         drawOptions=opts,
@@ -113,23 +128,24 @@ def combine_results(
     mols_lib: dict[str, Mol],
     state_qs: dict[str, int],
     state_freqs_sigmas: list[float | None] | None = None,
+    *,
+    indices: Sequence[int] = (),
 ) -> Molecule:
     """Clean up smiles and mols for output."""
 
+    sites = titration_sites(indices, state_strs)
     microstates: list[Microstate] = []
     if state_freqs_sigmas is None:
         state_freqs_sigmas = [None for _ in state_freqs]
 
     for e_idx, (state_str, sfreq, sfreq_sigma) in enumerate(zip(state_strs, state_freqs, state_freqs_sigmas)):
         name_state = f"{name}_{e_idx}"
-        mol = copy.deepcopy(mols_lib[state_str])
+        mol = output_mol(mols_lib[state_str], sites)
         mol.SetProp("_Name", name_state)
         mol.SetProp("Probability", f"{sfreq}")
         if sfreq_sigma is not None:
             mol.SetProp("Probability_sigma", f"{sfreq_sigma}")
         mol.SetProp("state_str", state_str)
-        for atom in mol.GetAtoms():
-            atom.SetAtomMapNum(0)
         _ = AllChem.Compute2DCoords(mol)
         smiles = Chem.MolToSmiles(mol)
         mol.SetProp("SMILES", smiles)

@@ -1,5 +1,6 @@
 """Utility helpers for protonation state processing."""
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 import copy
@@ -63,6 +64,27 @@ def construct_mol(mol0: Mol, indices: list[int], state_vec: NDArray[np.int64]) -
     Chem.SanitizeMol(mol_cand)
 
     return mol_cand
+
+
+def titration_sites(indices: Sequence[int], state_strs: list[str]) -> dict[int, int]:
+    """Map each site changed in any retained state to its position in the state string."""
+    return {
+        map_idx: pos
+        for pos, map_idx in enumerate(indices)
+        if any(state[pos] != "1" for state in state_strs)
+    }
+
+
+def output_mol(mol: Mol, sites: dict[int, int]) -> Mol:
+    """Copy a microstate and mark its titration sites before removing atom maps."""
+    result = Chem.Mol(mol)
+    for atom in result.GetAtoms():
+        map_idx = atom.GetAtomMapNum()
+        if map_idx in sites:
+            atom.SetIntProp("_TitrationSite", sites[map_idx])
+        atom.SetAtomMapNum(0)
+    return result
+
 
 def pack_vec(state_vec: NDArray[np.int64]) -> str:
     """Pack vector into string."""
