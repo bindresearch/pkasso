@@ -3,6 +3,8 @@ from __future__ import annotations
 import html
 from typing import Any
 
+from rdkit import Chem
+
 from .chemistry import draw_input_molecule, draw_molecule_grid, draw_single_molecule, scan_figure_svg
 from .state import AppState, ScanState
 
@@ -219,6 +221,7 @@ def render_scan(state: ScanState, model: str, root_path: str = "") -> str:
                     class="microstate rounded-lg border border-[color:var(--bind-border)] bg-white p-3 text-left transition hover:border-accent hover:bg-accent/5 focus:outline-none focus:ring-2 focus:ring-accent"
                     data-microstate-enlarge
                     data-microstate-title="Microstate {idx + 1}"
+                    data-microstate-smiles="{esc(Chem.MolToSmiles(mol))}"
                     hx-get="{prefixed_path(root_path, f'/scan/plot?highlight_idx={idx + 1}')}{query}"
                     hx-target="#scan-plot{suffix}"
                     hx-swap="innerHTML"
@@ -245,7 +248,7 @@ def render_scan(state: ScanState, model: str, root_path: str = "") -> str:
         <div>
           <p class="section-kicker">Full pH scan</p>
           <h2 class="mt-1 text-2xl font-semibold tracking-tight">Microstate distributions</h2>
-          <p class="mt-1 text-sm text-[color:var(--bind-muted)]">Hover a microstate image to highlight it in the plot. Click to enlarge it.</p>
+          <p class="mt-1 text-sm text-[color:var(--bind-muted)]">Hover a microstate image to highlight it in the plot. Click to enlarge it and copy its SMILES.</p>
           <p class="mt-1 text-xs text-[color:var(--bind-muted)]">Model: {esc(model_label)}</p>
         </div>
         <div class="flex flex-wrap gap-2">

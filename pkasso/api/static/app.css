@@ -305,8 +305,33 @@ body {
   display: block;
   width: min(100%, 34rem);
   height: auto;
-  max-height: calc(84vh - 6rem);
+  max-height: calc(84vh - 12rem);
   margin: 0 auto;
+}
+
+.microstate-modal__smiles {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--bind-border);
+}
+
+.microstate-modal__smiles input {
+  min-width: 0;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--bind-border);
+  border-radius: 0.5rem;
+  background: var(--bind-soft);
+  font: 0.875rem monospace;
+}
+
+.microstate-modal__smiles [role="status"] {
+  grid-column: 1 / -1;
+  min-height: 1.25rem;
+  color: var(--bind-green);
+  font-size: 0.875rem;
 }
 
 .feedback-modal {

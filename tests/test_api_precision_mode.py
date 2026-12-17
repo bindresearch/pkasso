@@ -126,7 +126,8 @@ def test_lazy_microstate_selection_controls_output_count(monkeypatch):
 
 
 def test_scan_results_render_plot_before_closed_lazy_details(monkeypatch):
-    state = AppState(scans=[ScanState(SimpleNamespace(input_smiles="C", mols_relevant=["mol-1"]))])
+    mols = [Chem.MolFromSmiles("CN"), Chem.MolFromSmiles("C[NH3+]")]
+    state = AppState(scans=[ScanState(SimpleNamespace(input_smiles="CN", mols_relevant=mols))])
     monkeypatch.setattr("pkasso.api.render.scan_plot_svg", lambda *args, **kwargs: "<svg id='scan' />")
     monkeypatch.setattr("pkasso.api.render.draw_single_molecule", lambda *args, **kwargs: "<svg id='state' />")
 
@@ -134,6 +135,8 @@ def test_scan_results_render_plot_before_closed_lazy_details(monkeypatch):
 
     assert "<svg id='scan' />" in html
     assert "<svg id='state' />" in html
+    assert 'data-microstate-smiles="CN"' in html
+    assert 'data-microstate-smiles="C[NH3+]"' in html
     assert 'hx-get="/scan/plot?highlight_idx=1"' in html
     assert "Hover a microstate image to highlight it" in html
     assert "xl:grid-cols-[minmax(0,1.35fr)_minmax(28rem,0.95fr)]" in html

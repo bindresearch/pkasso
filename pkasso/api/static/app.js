@@ -51,7 +51,31 @@
       <div class="microstate-modal__body">
         <div class="microstate-modal__image"></div>
       </div>
+      <div class="microstate-modal__smiles">
+        <input type="text" readonly aria-label="Microstate SMILES" spellcheck="false">
+        <button type="button" class="btn btn-primary btn-sm rounded-lg text-white">Copy SMILES</button>
+        <span role="status"></span>
+      </div>
     `;
+
+    const smiles = microstateDialog.querySelector(".microstate-modal__smiles input");
+    const status = microstateDialog.querySelector('[role="status"]');
+    microstateDialog.querySelector(".microstate-modal__smiles button").addEventListener("click", async () => {
+      const trigger = lastMicrostateTrigger;
+      status.textContent = "";
+      try {
+        await navigator.clipboard.writeText(smiles.value);
+        if (trigger === lastMicrostateTrigger) {
+          status.textContent = "SMILES copied to clipboard.";
+        }
+      } catch {
+        if (trigger === lastMicrostateTrigger) {
+          smiles.focus();
+          smiles.select();
+          status.textContent = "Clipboard unavailable. Copy the selected SMILES manually.";
+        }
+      }
+    });
 
     microstateDialog.addEventListener("click", (event) => {
       if (event.target === microstateDialog) {
@@ -84,6 +108,8 @@
     dialog.querySelector(".microstate-modal__title").textContent =
       button.dataset.microstateTitle || "Microstate";
     dialog.querySelector(".microstate-modal__image").innerHTML = image.innerHTML;
+    dialog.querySelector(".microstate-modal__smiles input").value = button.dataset.microstateSmiles;
+    dialog.querySelector('[role="status"]').textContent = "";
     lastMicrostateTrigger = button;
 
     if (!dialog.open) {
